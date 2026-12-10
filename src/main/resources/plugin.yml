@@ -1,0 +1,8 @@
+name: DonBooks
+version: 1.0
+main: ru.verseworld.donbooks.DonBooks
+api-version: '1.21'
+commands:
+  donbooks:
+    description: Выдача донат-книг
+    permission: donbooks.admin
