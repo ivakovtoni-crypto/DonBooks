@@ -4,16 +4,17 @@ import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
 import net.kyori.adventure.text.format.TextDecoration;
 import org.bukkit.Bukkit;
+import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.NamespacedKey;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandSender;
-import org.bukkit.entity.Item;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
-import org.bukkit.event.block.BlockDropItemEvent;
+import org.bukkit.event.block.BlockBreakEvent;
+import org.bukkit.event.entity.ItemSpawnEvent;
 import org.bukkit.event.inventory.PrepareAnvilEvent;
 import org.bukkit.inventory.FurnaceRecipe;
 import org.bukkit.inventory.ItemStack;
@@ -30,6 +31,7 @@ public class DonBooks extends JavaPlugin implements Listener {
     private NamespacedKey smelterKey;
     private NamespacedKey magnetKey;
     private final Map<Material, Material> smeltMap = new HashMap<>();
+    private final Map<UUID, Long> activeMiners = new HashMap<>();
 
     @Override
     public void onEnable() {
@@ -139,10 +141,39 @@ public class DonBooks extends JavaPlugin implements Listener {
         event.getInventory().setRepairCost(1);
     }
 
-    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
-    public void onBlockDrop(BlockDropItemEvent event) {
+    @EventHandler(priority = EventPriority.LOWEST)
+    public void onBlockBreak(BlockBreakEvent event) {
         Player player = event.getPlayer();
         ItemStack tool = player.getInventory().getItemInMainHand();
+        if (tool.getType() == Material.AIR || !tool.hasItemMeta()) return;
+
+        PersistentDataContainer pdc = tool.getItemMeta().getPersistentDataContainer();
+        if (pdc.has(smelterKey, PersistentDataType.BYTE) || pdc.has(magnetKey, PersistentDataType.BYTE)) {
+            activeMiners.put(player.getUniqueId(), System.currentTimeMillis());
+        }
+    }
+
+    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+    public void onItemSpawn(ItemSpawnEvent event) {
+        Location loc = event.getLocation();
+        Player nearest = null;
+        double bestDist = 36.0; // радиус 6 блоков (для 3x3 и авто-шахт)
+
+        long now = System.currentTimeMillis();
+        for (Player p : loc.getWorld().getPlayers()) {
+            Long lastBreak = activeMiners.get(p.getUniqueId());
+            if (lastBreak != null && (now - lastBreak) <= 150) {
+                double dist = p.getLocation().distanceSquared(loc);
+                if (dist < bestDist) {
+                    bestDist = dist;
+                    nearest = p;
+                }
+            }
+        }
+
+        if (nearest == null) return;
+
+        ItemStack tool = nearest.getInventory().getItemInMainHand();
         if (tool.getType() == Material.AIR || !tool.hasItemMeta()) return;
 
         PersistentDataContainer pdc = tool.getItemMeta().getPersistentDataContainer();
@@ -150,23 +181,18 @@ public class DonBooks extends JavaPlugin implements Listener {
         boolean hasMagnet = pdc.has(magnetKey, PersistentDataType.BYTE);
         if (!hasSmelter && !hasMagnet) return;
 
-        Iterator<Item> it = event.getItems().iterator();
-        while (it.hasNext()) {
-            Item dropEntity = it.next();
-            ItemStack stack = dropEntity.getItemStack();
+        ItemStack stack = event.getEntity().getItemStack();
+        if (hasSmelter && smeltMap.containsKey(stack.getType())) {
+            stack.setType(smeltMap.get(stack.getType()));
+            event.getEntity().setItemStack(stack);
+        }
 
-            if (hasSmelter && smeltMap.containsKey(stack.getType())) {
-                stack.setType(smeltMap.get(stack.getType()));
-                dropEntity.setItemStack(stack);
-            }
-
-            if (hasMagnet) {
-                Map<Integer, ItemStack> leftover = player.getInventory().addItem(stack);
-                if (leftover.isEmpty()) {
-                    it.remove();
-                } else {
-                    dropEntity.setItemStack(leftover.get(0));
-                }
+        if (hasMagnet) {
+            Map<Integer, ItemStack> leftover = nearest.getInventory().addItem(stack);
+            if (leftover.isEmpty()) {
+                event.setCancelled(true);
+            } else {
+                event.getEntity().setItemStack(leftover.get(0));
             }
         }
     }
